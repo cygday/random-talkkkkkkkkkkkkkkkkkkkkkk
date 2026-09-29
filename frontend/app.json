@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "frontend",
+    "name": "LiveChat",
     "slug": "frontend",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -19,7 +19,8 @@
       "package": "com.anonymous.frontend"
     },
     "web": {
-      "favicon": "./assets/favicon.png"
+      "favicon": "./assets/favicon.png",
+      "name": "LiveChat"
     }
   }
 }

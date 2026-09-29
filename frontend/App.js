@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { StyleSheet, View, Text, TextInput, TouchableOpacity, SafeAreaView, Platform, ActivityIndicator } from 'react-native';
+import { StyleSheet, View, Text, TextInput, TouchableOpacity, SafeAreaView, Platform, ActivityIndicator, PanResponder } from 'react-native';
 import { GiftedChat, Bubble } from 'react-native-gifted-chat';
 import { io } from 'socket.io-client';
-import * as ImagePicker from "expo-image-picker";
-import { Audio } from "expo-av";
+import * as DocumentPicker from 'expo-document-picker';
+import * as FileSystem from 'expo-file-system/legacy';
+import * as Sharing from 'expo-sharing';
 
 
 
@@ -28,7 +29,7 @@ const remoteVideoRef = useRef(null);
 const peerConnectionRef = useRef(null);
 
 const [inCall, setInCall] = useState(false);
-const [text, setText] = useState("");
+const [text, setText] = useState('');
 
 
 
@@ -102,39 +103,6 @@ stream.getTracks().forEach((track) => {
 
 
 
-
-  const pickImage = async () => {
-    const result = await ImagePicker.launchImageLibraryAsync({
-      base64: true,
-      quality: 0.7,
-    });
-
-    if (!result.canceled && socketRef.current) {
-      socketRef.current.emit("send_image", {
-        roomId,
-        sender: username,
-        image: `data:image/jpeg;base64,${result.assets[0].base64}`,
-      });
-    }
-  };
-
-  const startRecording = async () => {
-    try {
-      await Audio.requestPermissionsAsync();
-
-      const recording = new Audio.Recording();
-
-      await recording.prepareToRecordAsync(
-        Audio.RecordingOptionsPresets.HIGH_QUALITY
-      );
-
-      await recording.startAsync();
-
-      console.log("Recording...");
-    } catch (err) {
-      console.log(err);
-    }
-  };
 
   // Initialize Socket once when user logs in
   useEffect(() => {
@@ -297,23 +265,18 @@ socketRef.current.on(
       setMessages((previousMessages) => GiftedChat.append(previousMessages, formattedMessage));
     });
 
-	  socketRef.current.on("receive_image", (data) => {
-  const imageMessage = {
-    _id: Math.random().toString(),
-    createdAt: new Date(),
-    image: data.image,
-    user: {
-      _id: data.sender,
-      name: data.sender,
-    },
-  };
-
-  setMessages(previous =>
-    GiftedChat.append(previous, imageMessage)
-  );
-});
-
-
+        socketRef.current.on('receive_file', (data) => {
+          const fileMessage = {
+            _id: Math.random().toString(),
+            createdAt: new Date(),
+            text: `Shared file: ${data.name}`,
+            fileName: data.name,
+            fileMimeType: data.mimeType,
+            fileData: data.base64,
+            user: { _id: data.sender, name: data.sender },
+          };
+          setMessages((previousMessages) => GiftedChat.append(previousMessages, fileMessage));
+        });
 
     // Partner left event
     socketRef.current.on('partner_disconnected', () => {
@@ -357,20 +320,98 @@ socketRef.current.on(
     findNewPartner();
   };
 
-  const onSend = useCallback((newMessages = []) => {
-    const { text } = newMessages[0];
+  const sendText = useCallback((messageText) => {
+    const trimmedText = messageText.trim();
+    if (!trimmedText || !socketRef.current) return;
 
-    if (socketRef.current) {
-      socketRef.current.emit('send_message', {
-        sender: username,
-        receiver: partner,
-        text: text,
-        roomId: roomId
-      });
-    }
-
-    setMessages((previousMessages) => GiftedChat.append(previousMessages, newMessages));
+    const message = {
+      _id: Date.now().toString(),
+      text: trimmedText,
+      createdAt: new Date(),
+      user: { _id: username, name: username },
+    };
+    socketRef.current.emit('send_message', {
+      sender: username,
+      receiver: partner,
+      text: trimmedText,
+      roomId,
+    });
+    setMessages((previousMessages) => GiftedChat.append(previousMessages, [message]));
+    setText('');
   }, [username, partner, roomId]);
+
+  const pickFile = async () => {
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        copyToCacheDirectory: true,
+        base64: Platform.OS === 'web',
+      });
+      if (result.canceled || !socketRef.current) return;
+
+      const file = result.assets[0];
+      if (file.size > 512 * 1024) {
+        alert('Please choose a file smaller than 512 KB.');
+        return;
+      }
+
+      const base64 = file.base64 || await FileSystem.readAsStringAsync(file.uri, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+      socketRef.current.emit('send_file', {
+        roomId,
+        sender: username,
+        name: file.name,
+        mimeType: file.mimeType || 'application/octet-stream',
+        base64,
+      });
+
+      const fileMessage = {
+        _id: Date.now().toString(),
+        createdAt: new Date(),
+        text: `Shared file: ${file.name}`,
+        fileName: file.name,
+        fileMimeType: file.mimeType || 'application/octet-stream',
+        fileData: base64,
+        user: { _id: username, name: username },
+      };
+      setMessages((previousMessages) => GiftedChat.append(previousMessages, [fileMessage]));
+    } catch (error) {
+      console.error('Unable to share file:', error);
+      alert('The file could not be shared.');
+    }
+  };
+
+  const openSharedFile = async (message) => {
+    try {
+      if (Platform.OS === 'web') {
+        const link = globalThis.document.createElement('a');
+        link.href = `data:${message.fileMimeType};base64,${message.fileData}`;
+        link.download = message.fileName;
+        link.click();
+        return;
+      }
+
+      const safeFileName = message.fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const fileUri = `${FileSystem.cacheDirectory}${safeFileName}`;
+      await FileSystem.writeAsStringAsync(fileUri, message.fileData, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+      await Sharing.shareAsync(fileUri);
+    } catch (error) {
+      console.error('Unable to open shared file:', error);
+      alert('The file could not be opened.');
+    }
+  };
+
+  const handleNextRef = useRef(handleNext);
+  handleNextRef.current = handleNext;
+  const swipeResponder = useRef(PanResponder.create({
+    onMoveShouldSetPanResponder: (_, gesture) =>
+      Math.abs(gesture.dx) > 24 && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.4,
+    onPanResponderRelease: (_, gesture) => {
+      if (gesture.dx < -90) handleNextRef.current();
+    },
+  })).current;
 
   const renderBubble = (props) => {
     return (
@@ -393,7 +434,7 @@ socketRef.current.on(
     return (
       <SafeAreaView style={styles.container}>
         <View style={styles.card}>
-          <Text style={styles.logo}>Random talkkkkkkkkkkkkkkkkkk</Text>
+          <Text style={styles.logo}>LiveChat</Text>
           <Text style={styles.subtitle}>Connect and chat with strangers instantly!</Text>
           <TextInput
             style={styles.input}
@@ -428,66 +469,25 @@ socketRef.current.on(
   return (
    <SafeAreaView style={styles.chatContainer}>
      <View style={styles.header}>
-       <View>
-         <Text style={styles.headerText}>
-           Stranger ({partner})
-         </Text>
-         <Text style={styles.headerSubtitle}>
-           Logged in as: {username}
+       <View style={styles.headerIdentity}>
+         <Text style={styles.headerText}>LiveChat</Text>
+         <Text style={styles.headerSubtitle} numberOfLines={1}>
+           {partner ? `Chatting with ${partner}` : `Logged in as ${username}`}
          </Text>
        </View>
-
-       <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-
-         <TouchableOpacity
-           style={styles.nextButton}
-           onPress={pickImage}
-         >
-          <Text style={styles.nextButtonText}>📷 IMAGE</Text>
+       <View style={styles.headerActions}>
+         <TouchableOpacity accessibilityLabel="Share a file" style={styles.iconButton} onPress={pickFile}>
+           <Text style={styles.plusText}>+</Text>
          </TouchableOpacity>
-
-         <TouchableOpacity
-           style={[
-             styles.nextButton,
-             { marginLeft: 8 }
-           ]}
-           onPress={startVideoCall}
-          >
-          <Text style={styles.nextButtonText}>📹 VC</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-           style={[
-             styles.nextButton,
-             { marginLeft: 8 }
-            ]}
-             onPress={handleNext}
-            >
-           <Text style={styles.nextButtonText}>
-             Next ➡️
-           </Text>
-           </TouchableOpacity>
-	  <TouchableOpacity
-  onPress={() => setText(text + "😀")}
->
-  <Text>😀</Text>
-</TouchableOpacity>
-
-<TouchableOpacity
-  onPress={() => setText(text + "❤️")}
->
-  <Text>❤️</Text>
-</TouchableOpacity>
-
-<TouchableOpacity
-  onPress={() => setText(text + "🔥")}
->
-  <Text>🔥</Text>
-</TouchableOpacity>
-
-      </View>
-    </View>
-     <View style={styles.giftedChatWrapper}>
+         <TouchableOpacity accessibilityLabel="Start video call" style={styles.actionButton} onPress={startVideoCall}>
+           <Text style={styles.actionButtonText}>Video</Text>
+         </TouchableOpacity>
+         <TouchableOpacity accessibilityLabel="Next chat" style={styles.actionButton} onPress={handleNext}>
+           <Text style={styles.actionButtonText}>Next</Text>
+         </TouchableOpacity>
+       </View>
+     </View>
+     <View style={styles.giftedChatWrapper} {...swipeResponder.panHandlers}>
 
   {inCall && (
     <View style={{ flexDirection: "row",
@@ -524,38 +524,33 @@ socketRef.current.on(
 
   <GiftedChat
     messages={messages}
-    onSend={(newMessages) => onSend(newMessages)}
     user={{
       _id: username,
       name: username,
     }}
     renderBubble={renderBubble}
-    placeholder="Type a message..."
-    alwaysShowSend
+    renderInputToolbar={() => null}
+    renderCustomView={({ currentMessage }) => currentMessage.fileData ? (
+      <TouchableOpacity style={styles.fileAttachment} onPress={() => openSharedFile(currentMessage)}>
+        <Text style={styles.fileAttachmentName} numberOfLines={1}>{currentMessage.fileName}</Text>
+        <Text style={styles.fileAttachmentHint}>Tap to open or download</Text>
+      </TouchableOpacity>
+    ) : null}
   />
 
-	  <TextInput
-  value={text}
-  onChangeText={setText}
-  onSubmitEditing={() => {
-    if (text.trim()) {
-      onSend([
-        {
-          _id: Date.now(),
-          text,
-          createdAt: new Date(),
-          user: {
-            _id: username,
-          },
-        },
-      ]);
-
-      setText("");
-    }
-  }}
-/>
-
-
+  <View style={styles.composer}>
+    <TextInput
+      style={styles.composerInput}
+      value={text}
+      onChangeText={setText}
+      onSubmitEditing={() => sendText(text)}
+      placeholder="Type a message..."
+      placeholderTextColor="#8a9693"
+      returnKeyType="send"
+      submitBehavior="submit"
+      accessibilityLabel="Message"
+    />
+  </View>
 
 </View>
 
@@ -624,36 +619,95 @@ const styles = StyleSheet.create({
   chatContainer: {
     flex: 1,
     backgroundColor: '#ece5dd',
+    width: '100%',
+    alignSelf: 'stretch',
   },
   header: {
-    height: 70,
+    minHeight: 78,
     backgroundColor: '#075e54',
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingHorizontal: 20,
-    paddingTop: Platform.OS === 'android' ? 24 : 0,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 8,
+  },
+  headerIdentity: {
+    flex: 1,
+    minWidth: 0,
   },
   headerText: {
     color: '#fff',
-    fontSize: 16,
+    fontSize: 18,
     fontWeight: 'bold',
   },
   headerSubtitle: {
     color: '#b3d4d0',
     fontSize: 12,
+    marginTop: 2,
   },
-  nextButton: {
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  iconButton: {
+    width: 40,
+    height: 40,
     backgroundColor: '#25d366',
-    paddingVertical: 8,
-    paddingHorizontal: 15,
-    borderRadius: 5,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  nextButtonText: {
+  plusText: {
     color: '#fff',
+    fontSize: 28,
+    lineHeight: 32,
+  },
+  actionButton: {
+    minWidth: 54,
+    height: 40,
+    paddingHorizontal: 10,
+    backgroundColor: '#25d366',
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  actionButtonText: {
+    color: '#fff',
+    fontSize: 14,
     fontWeight: 'bold',
   },
   giftedChatWrapper: {
     flex: 1,
+    minHeight: 0,
+    width: '100%',
+  },
+  composer: {
+    minHeight: 50,
+    paddingHorizontal: 14,
+    justifyContent: 'center',
+    backgroundColor: '#fff',
+    borderTopWidth: 1,
+    borderTopColor: '#d8ddda',
+  },
+  composerInput: {
+    minHeight: 46,
+    fontSize: 16,
+    color: '#18231f',
+  },
+  fileAttachment: {
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    maxWidth: 240,
+  },
+  fileAttachmentName: {
+    color: '#075e54',
+    fontWeight: 'bold',
+  },
+  fileAttachmentHint: {
+    color: '#52605b',
+    fontSize: 12,
+    marginTop: 3,
   },
 });

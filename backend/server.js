@@ -109,8 +109,9 @@ io.on('connection', (socket) => {
 
 
 
-socket.on("send_image", (data) => {
-  socket.to(data.roomId).emit("receive_image", data);
+socket.on('send_file', (data) => {
+    if (!data || typeof data.base64 !== 'string' || data.base64.length > 700000) return;
+    socket.to(data.roomId).emit('receive_file', data);
 });
 
 });
