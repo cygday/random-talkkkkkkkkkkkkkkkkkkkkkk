@@ -76,15 +76,13 @@ io.on('connection', (socket) => {
         }
     });
 
-    socket.on('send_message', async (data) => {
-        try {
-            const { sender, receiver, text, roomId } = data;
-            const newMessage = new Message({ sender, receiver, text, roomId });
-            await newMessage.save();
-            socket.to(roomId).emit('receive_message', data);
-        } catch (err) {
-            console.error('Error saving or broadcasting message:', err);
-        }
+    socket.on('send_message', (data) => {
+        const { sender, receiver, text, roomId } = data;
+        const newMessage = new Message({ sender, receiver, text, roomId });
+        socket.to(roomId).emit('receive_message', data);
+        newMessage.save().catch((err) => {
+            console.error('Error saving message:', err);
+        });
     });
 
     socket.on('leave_chat', () => {
