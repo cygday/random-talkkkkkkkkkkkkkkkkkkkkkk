@@ -5,11 +5,14 @@ import { io } from 'socket.io-client';
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
-
-
-
+import * as ImagePicker from 'expo-image-picker';
+import { AudioModule, RecordingPresets, setAudioModeAsync, useAudioRecorder } from 'expo-audio';
+import { mediaDevices, RTCPeerConnection, RTCIceCandidate, RTCSessionDescription, RTCView } from './webrtc';
 
 const SOCKET_URL = 'https://random-talkkkkkkkkkkkkkkkkkkkkkk.onrender.com';
+const MAX_FILE_SIZE = 25 * 1024 * 1024;
+const TRANSFER_CHUNK_SIZE = 48 * 1024;
+const EMOJIS = ['😀', '😂', '🥰', '😍', '😭', '😎', '🤔', '👍', '❤️', '🎉'];
 
 
 export default function App() {
@@ -22,99 +25,95 @@ export default function App() {
   const [roomId, setRoomId] = useState('');
   const [messages, setMessages] = useState([]);
   const [localStream, setLocalStream] = useState(null);
+  const [remoteStream, setRemoteStream] = useState(null);
+  const [showEmojis, setShowEmojis] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
   const socketRef = useRef(null);
+  const peerConnectionRef = useRef(null);
+  const incomingFilesRef = useRef({});
+  const pendingCandidatesRef = useRef([]);
+  const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  const [inCall, setInCall] = useState(false);
+  const [text, setText] = useState('');
 
-  const localVideoRef = useRef(null);
-const remoteVideoRef = useRef(null);
-const peerConnectionRef = useRef(null);
+  const getCallMedia = () => Platform.OS === 'web'
+    ? globalThis.navigator.mediaDevices.getUserMedia({ audio: true, video: true })
+    : mediaDevices.getUserMedia({ audio: true, video: true });
 
-const [inCall, setInCall] = useState(false);
-const [text, setText] = useState('');
-
-
-
-
-	const startVideoCall = async () => {
-  try {
-    setInCall(true);
-
-
-
-    const stream =
-  await navigator.mediaDevices.getUserMedia({
-    video: true,
-    audio: true,
-  });
-
-
-setLocalStream(stream);
-
-if (localVideoRef.current) {
-  localVideoRef.current.srcObject = stream;
-}
-
-
-localVideoRef.current.srcObject = stream;
-
-
-    const pc = new RTCPeerConnection({
-      iceServers: [
-        {
-          urls: "stun:stun.l.google.com:19302",
-        },
-      ],
+  const configurePeerConnection = (callRoomId, stream) => {
+    const PeerConnection = Platform.OS === 'web' ? globalThis.RTCPeerConnection : RTCPeerConnection;
+    const peerConnection = new PeerConnection({
+      iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
     });
-
-    peerConnectionRef.current = pc;
-
-stream.getTracks().forEach((track) => {
-  pc.addTrack(track, stream);
-});
-    pc.ontrack = (event) => {
-      remoteVideoRef.current.srcObject = event.streams[0];
-    };
-
-    pc.onicecandidate = (event) => {
+    peerConnectionRef.current = peerConnection;
+    stream.getTracks().forEach((track) => peerConnection.addTrack(track, stream));
+    peerConnection.ontrack = (event) => setRemoteStream(event.streams[0]);
+    peerConnection.onicecandidate = (event) => {
       if (event.candidate) {
-        socketRef.current.emit("ice-candidate", {
-          roomId,
+        socketRef.current?.emit('ice-candidate', {
+          roomId: callRoomId,
           candidate: event.candidate,
         });
       }
     };
+    peerConnection.onconnectionstatechange = () => {
+      if (['failed', 'closed'].includes(peerConnection.connectionState)) {
+        stream.getTracks().forEach((track) => track.stop());
+        setLocalStream(null);
+        setRemoteStream(null);
+        setInCall(false);
+      }
+    };
+    return peerConnection;
+  };
 
-    const offer = await pc.createOffer();
+  const addPendingCandidates = async (peerConnection) => {
+    const candidates = pendingCandidatesRef.current;
+    pendingCandidatesRef.current = [];
+    const IceCandidate = Platform.OS === 'web' ? globalThis.RTCIceCandidate : RTCIceCandidate;
+    for (const candidate of candidates) {
+      await peerConnection.addIceCandidate(new IceCandidate(candidate));
+    }
+  };
 
-    await pc.setLocalDescription(offer);
+  const startVideoCall = async () => {
+    try {
+      if (!socketRef.current || !roomId) return;
+      const stream = await getCallMedia();
+      setLocalStream(stream);
+      const peerConnection = configurePeerConnection(roomId, stream);
+      const offer = await peerConnection.createOffer();
+      await peerConnection.setLocalDescription(offer);
+      socketRef.current.emit('offer', { roomId, offer });
+      setInCall(true);
+    } catch (error) {
+      console.error('Unable to start video call:', error);
+      alert('Camera or microphone permission is required to start a call.');
+    }
+  };
 
-    socketRef.current.emit("offer", {
-      roomId,
-      offer,
-    });
-
-    setInCall(true);
-
-  } catch (err) {
-    console.error(err);
-    alert("Camera permission denied");
-  }
-};
-
-
-
-
+  const endVideoCall = () => {
+    peerConnectionRef.current?.close();
+    peerConnectionRef.current = null;
+    pendingCandidatesRef.current = [];
+    localStream?.getTracks().forEach((track) => track.stop());
+    setLocalStream(null);
+    setRemoteStream(null);
+    setInCall(false);
+  };
+  const endVideoCallRef = useRef(endVideoCall);
+  endVideoCallRef.current = endVideoCall;
 
   // Initialize Socket once when user logs in
   useEffect(() => {
-    if (
-    inCall &&
-    localVideoRef.current &&
-    localStream
-  ) {
-    localVideoRef.current.srcObject =
-      localStream;
-  }
-}, [inCall, localStream]);
+    if (!inCall) return;
+    if (Platform.OS === 'web') {
+      const localVideo = globalThis.document?.getElementById('local-call-video');
+      const remoteVideo = globalThis.document?.getElementById('remote-call-video');
+      if (localVideo && localStream) localVideo.srcObject = localStream;
+      if (remoteVideo && remoteStream) remoteVideo.srcObject = remoteStream;
+    }
+  }, [inCall, localStream, remoteStream]);
   
   useEffect(() => {
   if (!isLoggedIn) return;
@@ -129,113 +128,50 @@ stream.getTracks().forEach((track) => {
       console.log('Connected to server');
       findNewPartner();
     });
-    
-    socketRef.current.on("offer", async (data) => {
-  try {
-    const localStream =
-      await navigator.mediaDevices.getUserMedia({
-        video: true,
-        audio: true,
-      });
 
-    if (localVideoRef.current) {
-      localVideoRef.current.srcObject = localStream;
-    }
-
-    const pc = new RTCPeerConnection({
-      iceServers: [
-        {
-          urls: "stun:stun.l.google.com:19302",
-        },
-      ],
+    socketRef.current.on('offer', async (data) => {
+      try {
+        const stream = await getCallMedia();
+        setLocalStream(stream);
+        const peerConnection = configurePeerConnection(data.roomId, stream);
+        const SessionDescription = Platform.OS === 'web' ? globalThis.RTCSessionDescription : RTCSessionDescription;
+        await peerConnection.setRemoteDescription(new SessionDescription(data.offer));
+        await addPendingCandidates(peerConnection);
+        const answer = await peerConnection.createAnswer();
+        await peerConnection.setLocalDescription(answer);
+        socketRef.current.emit('answer', { roomId: data.roomId, answer });
+        setInCall(true);
+      } catch (error) {
+        console.error('Unable to answer video call:', error);
+        alert('Camera or microphone permission is required to join the call.');
+      }
     });
 
-    peerConnectionRef.current = pc;
-
-    localStream.getTracks().forEach((track) => {
-      pc.addTrack(track, localStream);
+    socketRef.current.on('answer', async (data) => {
+      try {
+        const peerConnection = peerConnectionRef.current;
+        if (!peerConnection) return;
+        const SessionDescription = Platform.OS === 'web' ? globalThis.RTCSessionDescription : RTCSessionDescription;
+        await peerConnection.setRemoteDescription(new SessionDescription(data.answer));
+        await addPendingCandidates(peerConnection);
+      } catch (error) {
+        console.error('Unable to connect video call:', error);
+      }
     });
 
-    pc.ontrack = (event) => {
-      if (remoteVideoRef.current) {
-        remoteVideoRef.current.srcObject =
-          event.streams[0];
+    socketRef.current.on('ice-candidate', async (data) => {
+      try {
+        const peerConnection = peerConnectionRef.current;
+        if (!peerConnection?.remoteDescription) {
+          pendingCandidatesRef.current.push(data.candidate);
+          return;
+        }
+        const IceCandidate = Platform.OS === 'web' ? globalThis.RTCIceCandidate : RTCIceCandidate;
+        await peerConnection.addIceCandidate(new IceCandidate(data.candidate));
+      } catch (error) {
+        console.error('Unable to add call candidate:', error);
       }
-    };
-
-    pc.onicecandidate = (event) => {
-      if (event.candidate) {
-        socketRef.current.emit(
-          "ice-candidate",
-          {
-            roomId: data.roomId,
-            candidate: event.candidate,
-          }
-        );
-      }
-    };
-
-    await pc.setRemoteDescription(
-      new RTCSessionDescription(
-        data.offer
-      )
-    );
-
-    const answer =
-      await pc.createAnswer();
-
-    await pc.setLocalDescription(
-      answer
-    );
-
-    socketRef.current.emit("answer", {
-      roomId: data.roomId,
-      answer,
     });
-
-    setInCall(true);
-
-  } catch (err) {
-    console.error(err);
-  }
-});
-
- 
-
-
-socketRef.current.on("answer", async (data) => {
-  try {
-    if (peerConnectionRef.current) {
-      await peerConnectionRef.current
-        .setRemoteDescription(
-          new RTCSessionDescription(
-            data.answer
-          )
-        );
-    }
-  } catch (err) {
-    console.error(err);
-  }
-});
-
-
-socketRef.current.on(
-  "ice-candidate",
-  async (data) => {
-    try {
-      if (peerConnectionRef.current) {
-        await peerConnectionRef.current
-          .addIceCandidate(
-            new RTCIceCandidate(
-              data.candidate
-            )
-          );
-      }
-    } catch (err) {
-      console.error(err);
-    }
-  }
-);
 
     // Match found event
     socketRef.current.on('match_found', (data) => {
@@ -265,21 +201,34 @@ socketRef.current.on(
       setMessages((previousMessages) => GiftedChat.append(previousMessages, formattedMessage));
     });
 
-        socketRef.current.on('receive_file', (data) => {
-          const fileMessage = {
-            _id: Math.random().toString(),
-            createdAt: new Date(),
-            text: `Shared file: ${data.name}`,
-            fileName: data.name,
-            fileMimeType: data.mimeType,
-            fileData: data.base64,
-            user: { _id: data.sender, name: data.sender },
-          };
-          setMessages((previousMessages) => GiftedChat.append(previousMessages, fileMessage));
-        });
+    socketRef.current.on('file_transfer_start', (data) => {
+      incomingFilesRef.current[data.fileId] = { ...data, chunks: [] };
+    });
+
+    socketRef.current.on('file_transfer_chunk', (data) => {
+      const transfer = incomingFilesRef.current[data.fileId];
+      if (transfer) transfer.chunks[data.index] = data.base64;
+    });
+
+    socketRef.current.on('file_transfer_end', (data) => {
+      const transfer = incomingFilesRef.current[data.fileId];
+      if (!transfer) return;
+      delete incomingFilesRef.current[data.fileId];
+      const fileMessage = {
+        _id: data.fileId,
+        createdAt: new Date(),
+        text: `Shared file: ${transfer.name}`,
+        fileName: transfer.name,
+        fileMimeType: transfer.mimeType,
+        fileData: transfer.chunks.join(''),
+        user: { _id: transfer.sender, name: transfer.sender },
+      };
+      setMessages((previousMessages) => GiftedChat.append(previousMessages, [fileMessage]));
+    });
 
     // Partner left event
     socketRef.current.on('partner_disconnected', () => {
+      endVideoCallRef.current();
       alert('Your partner has disconnected!');
       setChatState('searching');
       setPartner('');
@@ -296,6 +245,7 @@ socketRef.current.on(
 
   // Request server for a random partner
   const findNewPartner = () => {
+    incomingFilesRef.current = {};
     setChatState('searching');
     setPartner('');
     setRoomId('');
@@ -314,6 +264,7 @@ socketRef.current.on(
   };
 
   const handleNext = () => {
+    endVideoCall();
     if (socketRef.current) {
       socketRef.current.emit('leave_chat');
     }
@@ -340,6 +291,67 @@ socketRef.current.on(
     setText('');
   }, [username, partner, roomId]);
 
+  const sendFile = async ({ name, mimeType, uri, base64: providedBase64, size }) => {
+    if (!socketRef.current || !roomId) return;
+    if (size > MAX_FILE_SIZE) {
+      alert('Choose a file smaller than 25 MB.');
+      return;
+    }
+
+    let base64 = providedBase64;
+    if (!base64 && Platform.OS === 'web') {
+      const blob = await (await fetch(uri)).blob();
+      base64 = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(',')[1]);
+        reader.onerror = reject;
+        reader.readAsDataURL(blob);
+      });
+    } else if (!base64) {
+      base64 = await FileSystem.readAsStringAsync(uri, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+    }
+
+    const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
+    const actualSize = Math.floor(base64.length * 3 / 4) - padding;
+    if (actualSize > MAX_FILE_SIZE) {
+      alert('Choose a file smaller than 25 MB.');
+      return;
+    }
+
+    const fileId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    socketRef.current.emit('file_transfer_start', {
+      roomId,
+      fileId,
+      sender: username,
+      name,
+      mimeType,
+      size: actualSize,
+    });
+    for (let index = 0; index * TRANSFER_CHUNK_SIZE < base64.length; index += 1) {
+      const start = index * TRANSFER_CHUNK_SIZE;
+      socketRef.current.emit('file_transfer_chunk', {
+        roomId,
+        fileId,
+        index,
+        base64: base64.slice(start, start + TRANSFER_CHUNK_SIZE),
+      });
+    }
+    socketRef.current.emit('file_transfer_end', { roomId, fileId });
+
+    const fileMessage = {
+      _id: fileId,
+      createdAt: new Date(),
+      text: `Shared file: ${name}`,
+      fileName: name,
+      fileMimeType: mimeType,
+      fileData: base64,
+      user: { _id: username, name: username },
+    };
+    setMessages((previousMessages) => GiftedChat.append(previousMessages, [fileMessage]));
+  };
+
   const pickFile = async () => {
     try {
       const result = await DocumentPicker.getDocumentAsync({
@@ -349,35 +361,75 @@ socketRef.current.on(
       if (result.canceled || !socketRef.current) return;
 
       const file = result.assets[0];
-      if (file.size > 512 * 1024) {
-        alert('Please choose a file smaller than 512 KB.');
-        return;
-      }
-
-      const base64 = file.base64 || await FileSystem.readAsStringAsync(file.uri, {
-        encoding: FileSystem.EncodingType.Base64,
-      });
-      socketRef.current.emit('send_file', {
-        roomId,
-        sender: username,
+      await sendFile({
         name: file.name,
         mimeType: file.mimeType || 'application/octet-stream',
-        base64,
+        uri: file.uri,
+        base64: file.base64,
+        size: file.size,
       });
-
-      const fileMessage = {
-        _id: Date.now().toString(),
-        createdAt: new Date(),
-        text: `Shared file: ${file.name}`,
-        fileName: file.name,
-        fileMimeType: file.mimeType || 'application/octet-stream',
-        fileData: base64,
-        user: { _id: username, name: username },
-      };
-      setMessages((previousMessages) => GiftedChat.append(previousMessages, [fileMessage]));
     } catch (error) {
       console.error('Unable to share file:', error);
       alert('The file could not be shared.');
+    }
+  };
+
+  const pickMedia = async (useCamera = false) => {
+    try {
+      const permission = useCamera
+        ? await ImagePicker.requestCameraPermissionsAsync()
+        : await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!permission.granted) {
+        alert(useCamera ? 'Camera permission is required.' : 'Gallery permission is required.');
+        return;
+      }
+      const result = useCamera
+        ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 1, base64: true })
+        : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images', 'videos'], quality: 1, base64: true });
+      if (result.canceled) return;
+      const asset = result.assets[0];
+      await sendFile({
+        name: asset.fileName || `shared-${Date.now()}.${asset.type === 'video' ? 'mp4' : 'jpg'}`,
+        mimeType: asset.mimeType || (asset.type === 'video' ? 'video/mp4' : 'image/jpeg'),
+        uri: asset.uri,
+        base64: asset.base64,
+        size: asset.fileSize,
+      });
+    } catch (error) {
+      console.error('Unable to share media:', error);
+      alert('The media could not be shared.');
+    }
+  };
+
+  const toggleVoiceRecording = async () => {
+    try {
+      if (isRecording) {
+        await audioRecorder.stop();
+        setIsRecording(false);
+        await setAudioModeAsync({ allowsRecording: false });
+        if (audioRecorder.uri) {
+          await sendFile({
+            name: `voice-${Date.now()}.m4a`,
+            mimeType: 'audio/mp4',
+            uri: audioRecorder.uri,
+          });
+        }
+        return;
+      }
+
+      const permission = await AudioModule.requestRecordingPermissionsAsync();
+      if (!permission.granted) {
+        alert('Microphone permission is required to record a voice message.');
+        return;
+      }
+      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+      await audioRecorder.prepareToRecordAsync();
+      audioRecorder.record();
+      setIsRecording(true);
+    } catch (error) {
+      console.error('Unable to record voice message:', error);
+      setIsRecording(false);
+      alert('The voice message could not be recorded.');
     }
   };
 
@@ -409,7 +461,7 @@ socketRef.current.on(
     onMoveShouldSetPanResponder: (_, gesture) =>
       Math.abs(gesture.dx) > 24 && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.4,
     onPanResponderRelease: (_, gesture) => {
-      if (gesture.dx < -90) handleNextRef.current();
+      if (Math.abs(gesture.dx) > 90) handleNextRef.current();
     },
   })).current;
 
@@ -480,45 +532,35 @@ socketRef.current.on(
            <Text style={styles.plusText}>+</Text>
          </TouchableOpacity>
          <TouchableOpacity accessibilityLabel="Start video call" style={styles.actionButton} onPress={startVideoCall}>
-           <Text style={styles.actionButtonText}>Video</Text>
-         </TouchableOpacity>
-         <TouchableOpacity accessibilityLabel="Next chat" style={styles.actionButton} onPress={handleNext}>
-           <Text style={styles.actionButtonText}>Next</Text>
+             <Text style={styles.actionButtonText}>Video</Text>
          </TouchableOpacity>
        </View>
      </View>
      <View style={styles.giftedChatWrapper} {...swipeResponder.panHandlers}>
 
   {inCall && (
-    <View style={{ flexDirection: "row",
-      justifyContent: "space-between",
-      padding: 10,
-      gap: 10, }}>
-
-      <video
-        ref={localVideoRef}
-        autoPlay
-        muted
-        playsInline
-        style={{
-          width: 250,
-          height: 180,
-          backgroundColor: '#000',
-          borderRadius: 10,
-        }}
-      />
-
-      <video
-        ref={remoteVideoRef}
-        autoPlay
-        playsInline
-        style={{
-          width: 250,
-          height: 180,
-          backgroundColor: '#000'
-        }}
-      />
-
+      <View style={styles.callPanel}>
+        <View style={styles.callVideos}>
+          <View style={styles.callTile}>
+            {Platform.OS === 'web' ? (
+              <video id="local-call-video" autoPlay muted playsInline style={styles.webVideo} />
+            ) : localStream ? (
+              <RTCView streamURL={localStream.toURL()} mirror style={styles.nativeVideo} />
+            ) : null}
+            <Text style={styles.callLabel}>You</Text>
+          </View>
+          <View style={styles.callTile}>
+            {Platform.OS === 'web' ? (
+              <video id="remote-call-video" autoPlay playsInline style={styles.webVideo} />
+            ) : remoteStream ? (
+              <RTCView streamURL={remoteStream.toURL()} style={styles.nativeVideo} />
+            ) : <Text style={styles.callConnecting}>Connecting...</Text>}
+            <Text style={styles.callLabel}>{partner || 'Partner'}</Text>
+          </View>
+        </View>
+        <TouchableOpacity accessibilityLabel="End video call" style={styles.endCallButton} onPress={endVideoCall}>
+          <Text style={styles.endCallText}>End call</Text>
+        </TouchableOpacity>
     </View>
   )}
 
@@ -538,7 +580,36 @@ socketRef.current.on(
     ) : null}
   />
 
+  {showEmojis && (
+    <View style={styles.emojiTray}>
+      {EMOJIS.map((emoji) => (
+        <TouchableOpacity
+          key={emoji}
+          accessibilityLabel={`Insert ${emoji}`}
+          style={styles.emojiButton}
+          onPress={() => setText((currentText) => `${currentText}${emoji}`)}
+        >
+          <Text style={styles.emojiText}>{emoji}</Text>
+        </TouchableOpacity>
+      ))}
+    </View>
+  )}
+
   <View style={styles.composer}>
+    <View style={styles.composerActions}>
+      <TouchableOpacity accessibilityLabel="Choose gallery media" style={styles.composerButton} onPress={() => pickMedia(false)}>
+        <Text style={styles.composerActionText}>▧</Text>
+      </TouchableOpacity>
+      <TouchableOpacity accessibilityLabel="Take a photo" style={styles.composerButton} onPress={() => pickMedia(true)}>
+        <Text style={styles.composerActionText}>◉</Text>
+      </TouchableOpacity>
+      <TouchableOpacity accessibilityLabel="Insert emoji" style={styles.composerButton} onPress={() => setShowEmojis((visible) => !visible)}>
+        <Text style={styles.composerActionText}>☺</Text>
+      </TouchableOpacity>
+      <TouchableOpacity accessibilityLabel={isRecording ? 'Stop voice recording' : 'Record a voice message'} style={[styles.composerButton, isRecording && styles.recordingButton]} onPress={toggleVoiceRecording}>
+        <Text style={styles.composerActionText}>{isRecording ? '■' : '●'}</Text>
+      </TouchableOpacity>
+    </View>
     <TextInput
       style={styles.composerInput}
       value={text}
@@ -684,17 +755,115 @@ const styles = StyleSheet.create({
     width: '100%',
   },
   composer: {
-    minHeight: 50,
-    paddingHorizontal: 14,
+    minHeight: 58,
+    paddingHorizontal: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: '#fff',
     borderTopWidth: 1,
     borderTopColor: '#d8ddda',
+    gap: 8,
+  },
+  composerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+  },
+  composerButton: {
+    width: 34,
+    height: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  composerActionText: {
+    color: '#246b5c',
+    fontSize: 22,
+    fontWeight: 'bold',
+  },
+  recordingButton: {
+    backgroundColor: '#fce4e4',
+    borderRadius: 20,
+  },
+  emojiTray: {
+    minHeight: 48,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-around',
+    alignItems: 'center',
+    backgroundColor: '#fff',
+    borderTopWidth: 1,
+    borderTopColor: '#d8ddda',
+  },
+  emojiButton: {
+    width: 38,
+    height: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  emojiText: {
+    fontSize: 24,
   },
   composerInput: {
+    flex: 1,
+    minWidth: 0,
     minHeight: 46,
     fontSize: 16,
     color: '#18231f',
+  },
+  callPanel: {
+    backgroundColor: '#1b2421',
+    padding: 8,
+    gap: 8,
+  },
+  callVideos: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  callTile: {
+    flex: 1,
+    aspectRatio: 0.9,
+    minWidth: 0,
+    overflow: 'hidden',
+    backgroundColor: '#303936',
+    borderRadius: 8,
+    justifyContent: 'center',
+  },
+  nativeVideo: {
+    ...StyleSheet.absoluteFillObject,
+  },
+  webVideo: {
+    width: '100%',
+    height: '100%',
+    objectFit: 'cover',
+  },
+  callLabel: {
+    position: 'absolute',
+    bottom: 8,
+    left: 8,
+    color: '#fff',
+    fontSize: 12,
+    backgroundColor: '#0009',
+    paddingHorizontal: 6,
+    paddingVertical: 3,
+    borderRadius: 4,
+  },
+  callConnecting: {
+    color: '#fff',
+    textAlign: 'center',
+  },
+  endCallButton: {
+    alignSelf: 'center',
+    minWidth: 90,
+    minHeight: 36,
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: '#c93636',
+    borderRadius: 6,
+  },
+  endCallText: {
+    color: '#fff',
+    fontWeight: 'bold',
   },
   fileAttachment: {
     paddingHorizontal: 10,

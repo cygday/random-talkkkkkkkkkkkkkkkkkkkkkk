@@ -21,6 +21,10 @@
     "web": {
       "favicon": "./assets/favicon.png",
       "name": "LiveChat"
-    }
+    },
+    "plugins": [
+      "expo-audio",
+      "@config-plugins/react-native-webrtc"
+    ]
   }
 }

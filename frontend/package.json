@@ -10,7 +10,9 @@
     "build:web": "expo export -p web"
   },
   "dependencies": {
+    "@config-plugins/react-native-webrtc": "^15.0.2",
     "expo": "~57.0.7",
+    "expo-audio": "~57.0.5",
     "expo-av": "^16.0.8",
     "expo-document-picker": "^57.0.2",
     "expo-file-system": "^57.0.7",

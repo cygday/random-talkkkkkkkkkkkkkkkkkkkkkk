@@ -71,3 +71,14 @@ export default function App() {
     />
   );
 }
+
+
+after login
+
+plus sign shows send only 512 kb size file
+
+and video button shows blank 
+
+and remove next button and enbale swipe for next chat
+
+insert gallery emojis and camera button and voice recorder button after login

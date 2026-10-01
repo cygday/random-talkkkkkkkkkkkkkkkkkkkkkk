@@ -5,6 +5,8 @@ const mongoose = require('mongoose');
 const cors = require('cors');
 
 const app = express();
+const MAX_FILE_SIZE = 25 * 1024 * 1024;
+const MAX_FILE_CHUNK_LENGTH = 48 * 1024;
 
 // Explicit CORS setup for your Vercel URL
 app.use(cors({
@@ -47,6 +49,7 @@ let activeMatches = {};
 
 io.on('connection', (socket) => {
     console.log(`User connected: ${socket.id}`);
+    const activeFileTransfers = new Map();
 
     socket.on('find_random_partner', (username) => {
         console.log(`${username} (${socket.id}) is searching for a match...`);
@@ -86,10 +89,12 @@ io.on('connection', (socket) => {
     });
 
     socket.on('leave_chat', () => {
+        activeFileTransfers.clear();
         handleDisconnect(socket);
     });
 
     socket.on('disconnect', () => {
+        activeFileTransfers.clear();
         handleDisconnect(socket);
     });
 
@@ -107,10 +112,71 @@ io.on('connection', (socket) => {
 
 
 
-socket.on('send_file', (data) => {
-    if (!data || typeof data.base64 !== 'string' || data.base64.length > 700000) return;
-    socket.to(data.roomId).emit('receive_file', data);
-});
+    socket.on('file_transfer_start', (data) => {
+        const match = activeMatches[socket.id];
+        if (
+            !data ||
+            !match ||
+            data.roomId !== match.roomId ||
+            typeof data.fileId !== 'string' ||
+            typeof data.name !== 'string' ||
+            typeof data.mimeType !== 'string' ||
+            !Number.isFinite(data.size) ||
+            data.size < 0 ||
+            data.size > MAX_FILE_SIZE
+        ) return;
+
+        activeFileTransfers.set(data.fileId, {
+            roomId: data.roomId,
+            size: data.size,
+            receivedBytes: 0,
+            nextIndex: 0
+        });
+        socket.to(data.roomId).emit('file_transfer_start', data);
+    });
+
+    socket.on('file_transfer_chunk', (data) => {
+        const match = activeMatches[socket.id];
+        if (
+            !data ||
+            !match ||
+            data.roomId !== match.roomId ||
+            !activeFileTransfers.has(data.fileId) ||
+            !Number.isInteger(data.index) ||
+            data.index < 0 ||
+            !/^[A-Za-z0-9+/]+={0,2}$/.test(data.base64) ||
+            data.base64.length % 4 !== 0 ||
+            typeof data.base64 !== 'string' ||
+            data.base64.length === 0 ||
+            data.base64.length > MAX_FILE_CHUNK_LENGTH
+        ) return;
+
+        const transfer = activeFileTransfers.get(data.fileId);
+        const chunkSize = Buffer.from(data.base64, 'base64').length;
+        if (
+            transfer.roomId !== data.roomId ||
+            transfer.nextIndex !== data.index ||
+            transfer.receivedBytes + chunkSize > transfer.size
+        ) return;
+        transfer.receivedBytes += chunkSize;
+        transfer.nextIndex += 1;
+        socket.to(data.roomId).emit('file_transfer_chunk', data);
+    });
+
+    socket.on('file_transfer_end', (data) => {
+        const match = activeMatches[socket.id];
+        if (
+            !data ||
+            !match ||
+            data.roomId !== match.roomId ||
+            !activeFileTransfers.has(data.fileId)
+        ) return;
+
+        const transfer = activeFileTransfers.get(data.fileId);
+        if (transfer.roomId !== data.roomId || transfer.receivedBytes !== transfer.size) return;
+        activeFileTransfers.delete(data.fileId);
+        socket.to(data.roomId).emit('file_transfer_end', data);
+    });
 
 });
 
