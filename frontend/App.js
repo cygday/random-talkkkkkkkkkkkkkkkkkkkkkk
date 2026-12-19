@@ -28,7 +28,7 @@ export default function App() {
   const [remoteStream, setRemoteStream] = useState(null);
   const [showEmojis, setShowEmojis] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
-  const connectionTonePlayer = useAudioPlayer(require('./assets/connection-tone.wav'));
+  const connectionTonePlayer = useAudioPlayer(require('./assets/ricky_knock_knock.mp3'));
   const socketRef = useRef(null);
   const peerConnectionRef = useRef(null);
   const incomingFilesRef = useRef({});
@@ -271,6 +271,7 @@ export default function App() {
       return;
     }
     setIsLoggedIn(true);
+    findNewPartner();
   };
 
   const handleNext = () => {
