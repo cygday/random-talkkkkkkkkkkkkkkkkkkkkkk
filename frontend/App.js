@@ -6,7 +6,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import * as ImagePicker from 'expo-image-picker';
-import { AudioModule, RecordingPresets, setAudioModeAsync, useAudioRecorder } from 'expo-audio';
+import { AudioModule, RecordingPresets, setAudioModeAsync, useAudioPlayer, useAudioRecorder } from 'expo-audio';
 import { mediaDevices, RTCPeerConnection, RTCIceCandidate, RTCSessionDescription, RTCView } from './webrtc';
 
 const SOCKET_URL = 'https://random-talkkkkkkkkkkkkkkkkkkkkkk.onrender.com';
@@ -28,6 +28,7 @@ export default function App() {
   const [remoteStream, setRemoteStream] = useState(null);
   const [showEmojis, setShowEmojis] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
+  const connectionTonePlayer = useAudioPlayer(require('./assets/connection-tone.wav'));
   const socketRef = useRef(null);
   const peerConnectionRef = useRef(null);
   const incomingFilesRef = useRef({});
@@ -35,6 +36,17 @@ export default function App() {
   const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const [inCall, setInCall] = useState(false);
   const [text, setText] = useState('');
+
+  const playConnectionTone = async () => {
+    try {
+      if (connectionTonePlayer.isLoaded) {
+        await connectionTonePlayer.seekTo(0);
+      }
+      connectionTonePlayer.play();
+    } catch (error) {
+      console.warn('Unable to play connection sound:', error);
+    }
+  };
 
   const getCallMedia = () => Platform.OS === 'web'
     ? globalThis.navigator.mediaDevices.getUserMedia({ audio: true, video: true })
@@ -116,9 +128,6 @@ export default function App() {
   }, [inCall, localStream, remoteStream]);
   
   useEffect(() => {
-  if (!isLoggedIn) return;
-
-
     socketRef.current = io(SOCKET_URL, {
 	    transports: ['websocket', 'polling']
     });
@@ -126,7 +135,7 @@ export default function App() {
 
     socketRef.current.on('connect', () => {
       console.log('Connected to server');
-      findNewPartner();
+      playConnectionTone();
     });
 
     socketRef.current.on('offer', async (data) => {
@@ -176,6 +185,7 @@ export default function App() {
     // Match found event
     socketRef.current.on('match_found', (data) => {
       console.log('Matched with:', data.partner);
+      playConnectionTone();
       setPartner(data.partner);
       setRoomId(data.roomId);
       setMessages([]); // Clear chat history for the new match
