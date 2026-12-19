@@ -36,6 +36,7 @@ export default function App() {
   const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const [inCall, setInCall] = useState(false);
   const [text, setText] = useState('');
+  const usernameRef = useRef('');
 
   const playConnectionTone = async () => {
     try {
@@ -129,13 +130,15 @@ export default function App() {
   
   useEffect(() => {
     socketRef.current = io(SOCKET_URL, {
-	    transports: ['websocket', 'polling']
+      transports: ['polling', 'websocket']
     });
 
 
     socketRef.current.on('connect', () => {
       console.log('Connected to server');
-      playConnectionTone();
+      if (usernameRef.current) {
+        socketRef.current.emit('find_random_partner', usernameRef.current);
+      }
     });
 
     socketRef.current.on('offer', async (data) => {
@@ -251,7 +254,7 @@ export default function App() {
         socketRef.current.disconnect();
       }
     };
-  }, [isLoggedIn]);
+  }, []);
 
   // Request server for a random partner
   const findNewPartner = () => {
@@ -270,7 +273,9 @@ export default function App() {
       alert('Please enter a username!');
       return;
     }
+    usernameRef.current = username.trim();
     setIsLoggedIn(true);
+    playConnectionTone();
     findNewPartner();
   };
 
