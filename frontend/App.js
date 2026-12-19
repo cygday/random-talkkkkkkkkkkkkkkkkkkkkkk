@@ -28,6 +28,9 @@ export default function App() {
   const [remoteStream, setRemoteStream] = useState(null);
   const [showEmojis, setShowEmojis] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
+  const [isFollowing, setIsFollowing] = useState(false);
+  const [locationEnabled, setLocationEnabled] = useState(false);
+  const [notificationsEnabled, setNotificationsEnabled] = useState(false);
   const connectionTonePlayer = useAudioPlayer(require('./assets/ricky_knock_knock.mp3'));
   const socketRef = useRef(null);
   const peerConnectionRef = useRef(null);
@@ -191,7 +194,13 @@ export default function App() {
       playConnectionTone();
       setPartner(data.partner);
       setRoomId(data.roomId);
-      setMessages([]); // Clear chat history for the new match
+      setIsFollowing(false);
+      setMessages([{
+        _id: `welcome-${Date.now()}`,
+        text: `Welcome, ${usernameRef.current}! Say hello to ${data.partner}.`,
+        createdAt: new Date(),
+        system: true,
+      }]);
       setChatState('chatting');
     });
 
@@ -275,8 +284,54 @@ export default function App() {
     }
     usernameRef.current = username.trim();
     setIsLoggedIn(true);
-    playConnectionTone();
+    requestLocationPermission();
+    requestNotificationPermission();
     findNewPartner();
+  };
+
+  const requestLocationPermission = async () => {
+    try {
+      if (Platform.OS === 'web') {
+        if (!globalThis.navigator?.geolocation) {
+          alert('Location is not supported by this browser.');
+          return;
+        }
+        globalThis.navigator.geolocation.getCurrentPosition(
+          () => setLocationEnabled(true),
+          () => alert('Location permission was not enabled.'),
+          { enableHighAccuracy: true, timeout: 10000 }
+        );
+        return;
+      }
+      const Location = require('expo-location');
+      const result = await Location.requestForegroundPermissionsAsync();
+      setLocationEnabled(result.granted);
+    } catch (error) {
+      console.warn('Location permission unavailable:', error);
+    }
+  };
+
+  const requestNotificationPermission = async () => {
+    try {
+      if (Platform.OS === 'web') {
+        if (!('Notification' in globalThis)) {
+          alert('Notifications are not supported by this browser.');
+          return;
+        }
+        const result = await globalThis.Notification.requestPermission();
+        setNotificationsEnabled(result === 'granted');
+        return;
+      }
+      const Notifications = require('expo-notifications');
+      const result = await Notifications.requestPermissionsAsync();
+      setNotificationsEnabled(result.granted);
+    } catch (error) {
+      console.warn('Notification permission unavailable:', error);
+    }
+  };
+
+  const handleSocialLogin = (provider) => {
+    alert(`${provider} login requires a provider client ID. Add the provider credentials before publishing.`);
   };
 
   const handleNext = () => {
@@ -514,6 +569,14 @@ export default function App() {
           <TouchableOpacity style={styles.button} onPress={handleLogin}>
             <Text style={styles.buttonText}>Find Partner</Text>
           </TouchableOpacity>
+          <View style={styles.socialRow}>
+            <TouchableOpacity style={styles.googleButton} onPress={() => handleSocialLogin('Google')}>
+              <Text style={styles.socialButtonText}>Continue with Google</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.facebookButton} onPress={() => handleSocialLogin('Facebook')}>
+              <Text style={[styles.socialButtonText, styles.facebookButtonText]}>Continue with Facebook</Text>
+            </TouchableOpacity>
+          </View>
         </View>
       </SafeAreaView>
     );
@@ -550,7 +613,22 @@ export default function App() {
          <TouchableOpacity accessibilityLabel="Start video call" style={styles.actionButton} onPress={startVideoCall}>
              <Text style={styles.actionButtonText}>Video</Text>
          </TouchableOpacity>
+         <TouchableOpacity accessibilityLabel="Skip to the next partner" style={styles.skipButton} onPress={handleNext}>
+           <Text style={styles.skipButtonText}>Skip</Text>
+         </TouchableOpacity>
        </View>
+     </View>
+     <View style={styles.profileBar}>
+       <View style={styles.profileAvatar}><Text style={styles.profileAvatarText}>{partner?.charAt(0)?.toUpperCase() || '?'}</Text></View>
+       <View style={styles.profileDetails}>
+         <Text style={styles.profileName}>{partner || 'Matching...'}</Text>
+         <Text style={styles.profileMeta}>{locationEnabled ? 'Location enabled' : 'Location off'} · {notificationsEnabled ? 'Notifications on' : 'Notifications off'}</Text>
+       </View>
+       {partner ? (
+         <TouchableOpacity style={[styles.followButton, isFollowing && styles.followingButton]} onPress={() => setIsFollowing((following) => !following)}>
+           <Text style={[styles.followButtonText, isFollowing && styles.followingButtonText]}>{isFollowing ? 'Following' : 'Follow'}</Text>
+         </TouchableOpacity>
+       ) : null}
      </View>
      <View style={styles.giftedChatWrapper} {...swipeResponder.panHandlers}>
 
@@ -701,6 +779,35 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: 'bold',
   },
+  socialRow: {
+    width: '100%',
+    gap: 10,
+    marginTop: 12,
+  },
+  googleButton: {
+    height: 46,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#dadce0',
+    backgroundColor: '#fff',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  facebookButton: {
+    height: 46,
+    borderRadius: 8,
+    backgroundColor: '#1877f2',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  socialButtonText: {
+    color: '#202124',
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  facebookButtonText: {
+    color: '#fff',
+  },
 
   // Chat layout
   chatContainer: {
@@ -737,6 +844,79 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+  },
+  skipButton: {
+    height: 40,
+    minWidth: 58,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#b3d4d0',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  skipButtonText: {
+    color: '#fff',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  profileBar: {
+    minHeight: 72,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    backgroundColor: '#f7faf9',
+    borderBottomWidth: 1,
+    borderBottomColor: '#dde7e4',
+  },
+  profileAvatar: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: '#dcefe8',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  profileAvatarText: {
+    color: '#075e54',
+    fontSize: 18,
+    fontWeight: '800',
+  },
+  profileDetails: {
+    flex: 1,
+    minWidth: 0,
+    marginHorizontal: 10,
+  },
+  profileName: {
+    color: '#20332f',
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  profileMeta: {
+    color: '#71807c',
+    fontSize: 11,
+    marginTop: 3,
+  },
+  followButton: {
+    height: 36,
+    minWidth: 68,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#075e54',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  followButtonText: {
+    color: '#075e54',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  followingButton: {
+    backgroundColor: '#075e54',
+  },
+  followingButtonText: {
+    color: '#fff',
   },
   iconButton: {
     width: 40,
